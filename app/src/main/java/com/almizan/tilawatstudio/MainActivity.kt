@@ -175,7 +175,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadAudioFromUri(uri: Uri) {
-        binding.tvTrackName.text = "Decoding audio via native FFmpeg..."
+        binding.tvTrackName.text = "Decoding audio via hardware MediaCodec..."
         lifecycleScope.launch(Dispatchers.IO) {
             val pair = FastAudioIo.decodeUriToStereoFloat(this@MainActivity, uri)
             withContext(Dispatchers.Main) {
@@ -326,23 +326,23 @@ class MainActivity : AppCompatActivity() {
         val durSec = (loadedLeft.size / 44100f) + (if (engine.params.revEnabled) engine.params.revDecay else 0.5f)
         val mb320 = (durSec * 320f / 8f) / 1024f
         val mb192 = (durSec * 192f / 8f) / 1024f
-        val mbWav = (durSec * 44100f * 2f * 3f) / (1024f * 1024f)
+        val mbWav = (durSec * 44100f * 2f * 2f) / (1024f * 1024f)
 
         val options = arrayOf(
-            String.format(Locale.US, "MP3 320 kbps (Studio) — Est. %.2f MB", mb320),
-            String.format(Locale.US, "MP3 192 kbps (High) — Est. %.2f MB", mb192),
-            String.format(Locale.US, "WAV 24-bit Lossless — Est. %.2f MB", mbWav)
+            String.format(Locale.US, "M4A / AAC 320 kbps (Studio) — Est. %.2f MB", mb320),
+            String.format(Locale.US, "M4A / AAC 192 kbps (High) — Est. %.2f MB", mb192),
+            String.format(Locale.US, "WAV 16-bit Lossless — Est. %.2f MB", mbWav)
         )
 
         AlertDialog.Builder(this)
             .setTitle("Export Mastered Tilawat")
             .setItems(options) { _, which ->
                 val (fmt, kbps) = when (which) {
-                    0 -> "mp3" to 320
-                    1 -> "mp3" to 192
+                    0 -> "m4a" to 320
+                    1 -> "m4a" to 192
                     else -> "wav" to 0
                 }
-                Toast.makeText(this, "Rendering via native FFmpeg...", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Rendering via hardware encoder...", Toast.LENGTH_SHORT).show()
                 lifecycleScope.launch(Dispatchers.IO) {
                     val out = FastAudioIo.exportRenderedFile(this@MainActivity, engine, loadedLeft, loadedRight, fmt, kbps)
                     withContext(Dispatchers.Main) {
