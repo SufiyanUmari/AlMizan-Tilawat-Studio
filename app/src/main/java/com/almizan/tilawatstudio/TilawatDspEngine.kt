@@ -42,7 +42,7 @@ class TilawatDspEngine {
     private val z1L = FloatArray(7); private val z2L = FloatArray(7)
     private val z1R = FloatArray(7); private val z2R = FloatArray(7)
 
-    // Upgraded 12-Comb (6 Left + 6 Right) Grand Masjid Dome Reverb Tank
+    // 12-Comb (6 Left + 6 Right) Grand Masjid Dome Reverb Tank
     private val combDelaysL = intArrayOf(1557, 1817, 2099, 2357, 2683, 3011)
     private val combDelaysR = intArrayOf(1613, 1879, 2153, 2417, 2749, 3083)
     private val combBufL = Array(6) { FloatArray(combDelaysL[it]) }
@@ -50,7 +50,7 @@ class TilawatDspEngine {
     private val combIdxL = IntArray(6); private val combIdxR = IntArray(6)
     private val combLpL = FloatArray(6); private val combLpR = FloatArray(6)
 
-    // 3-Stage Schroeder Allpass Diffusers for Silky Smooth Tail
+    // 3-Stage Schroeder Allpass Diffusers
     private val apDelays = intArrayOf(347, 179, 89)
     private val apBufL = Array(3) { FloatArray(apDelays[it]) }
     private val apBufR = Array(3) { FloatArray(apDelays[it]) }
@@ -184,7 +184,6 @@ class TilawatDspEngine {
     fun processBlockToShorts(startFrame: Int, count: Int, outShorts: ShortArray) {
         val p = params
         val preDelaySamples = ((p.revPreDelayMs / 1000f) * sampleRate).toInt().coerceIn(1, preDelayBuf.size - 1)
-        // Richer feedback curve for authentic Masjid dome sustain
         val combFeedback = (0.74f + (p.revDecay / 8.0f) * 0.20f).coerceIn(0.68f, 0.94f)
         val dampAlpha = (1f - exp(-2.0 * PI * p.revDampHz / sampleRate)).toFloat().coerceIn(0.08f, 0.98f)
         val echoDelaySamples = ((p.echoDelayMs / 1000f) * sampleRate).toInt().coerceIn(100, echoBufL.size - 1)
@@ -199,7 +198,6 @@ class TilawatDspEngine {
                 continue
             }
 
-            // 1. 7-Band Vocal EQ
             var eqL = dryL
             var eqR = dryR
             if (p.eqEnabled) {
@@ -216,7 +214,6 @@ class TilawatDspEngine {
                 }
             }
 
-            // 2. Lush 12-Comb + 3-Allpass Grand Masjid Dome Reverb
             var revOutL = 0f
             var revOutR = 0f
             if (p.revEnabled && p.revMix > 0.001f) {
@@ -241,7 +238,6 @@ class TilawatDspEngine {
                     sumR += cOutR
                 }
 
-                // 3-Stage Allpass Diffusers
                 var apL = sumL * 0.32f; var apR = sumR * 0.32f
                 for (a in 0 until 3) {
                     val bufOutL = apBufL[a][apIdxL[a]]
@@ -264,7 +260,6 @@ class TilawatDspEngine {
                 revOutR = (mid - side) * wetGain
             }
 
-            // 3. Stereo Ping-Pong Echo
             var echoOutL = 0f
             var echoOutR = 0f
             if (p.echoEnabled && p.echoMix > 0.001f) {
@@ -280,7 +275,6 @@ class TilawatDspEngine {
                 echoOutR = delayedR * p.echoMix * 1.2f
             }
 
-            // Keep dry clarity strong while blending lush reverb + echo
             val dryBalance = 1.0f - (p.revMix * 0.25f)
             val finalL = tanh((eqL * dryBalance + revOutL + echoOutL) * p.masterGain)
             val finalR = tanh((eqR * dryBalance + revOutR + echoOutR) * p.masterGain)
@@ -316,4 +310,3 @@ class TilawatDspEngine {
         z1L.fill(0f); z2L.fill(0f); z1R.fill(0f); z2R.fill(0f)
     }
 }
-w
