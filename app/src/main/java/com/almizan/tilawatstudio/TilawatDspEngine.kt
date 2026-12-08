@@ -10,16 +10,16 @@ data class StudioParams(
     var eqEnabled: Boolean = true,
     var eqGains: FloatArray = floatArrayOf(-4f, 2.5f, -2f, 0f, 3.5f, -1.5f, 3f),
     var revEnabled: Boolean = true,
-    var revDecay: Float = 4.2f,
-    var revPreDelayMs: Float = 55f,
-    var revWidth: Float = 1.35f,
-    var revDampHz: Float = 3800f,
-    var revMix: Float = 0.42f,
+    var revDecay: Float = 4.8f,
+    var revPreDelayMs: Float = 62f,
+    var revWidth: Float = 1.45f,
+    var revDampHz: Float = 4500f,
+    var revMix: Float = 0.52f,
     var echoEnabled: Boolean = true,
     var echoDelayMs: Float = 380f,
-    var echoFeedback: Float = 0.25f,
-    var echoMix: Float = 0.14f,
-    var masterGain: Float = 1.0f,
+    var echoFeedback: Float = 0.28f,
+    var echoMix: Float = 0.16f,
+    var masterGain: Float = 1.05f,
     var bypassAll: Boolean = false
 )
 
@@ -42,21 +42,24 @@ class TilawatDspEngine {
     private val z1L = FloatArray(7); private val z2L = FloatArray(7)
     private val z1R = FloatArray(7); private val z2R = FloatArray(7)
 
-    private val combDelaysL = intArrayOf(1310, 1636, 1812, 1927)
-    private val combDelaysR = intArrayOf(1380, 1715, 1865, 2024)
-    private val combBufL = Array(4) { FloatArray(combDelaysL[it]) }
-    private val combBufR = Array(4) { FloatArray(combDelaysR[it]) }
-    private val combIdxL = IntArray(4); private val combIdxR = IntArray(4)
-    private val combLpL = FloatArray(4); private val combLpR = FloatArray(4)
+    // Upgraded 12-Comb (6 Left + 6 Right) Grand Masjid Dome Reverb Tank
+    private val combDelaysL = intArrayOf(1557, 1817, 2099, 2357, 2683, 3011)
+    private val combDelaysR = intArrayOf(1613, 1879, 2153, 2417, 2749, 3083)
+    private val combBufL = Array(6) { FloatArray(combDelaysL[it]) }
+    private val combBufR = Array(6) { FloatArray(combDelaysR[it]) }
+    private val combIdxL = IntArray(6); private val combIdxR = IntArray(6)
+    private val combLpL = FloatArray(6); private val combLpR = FloatArray(6)
 
-    private val apDelays = intArrayOf(221, 75)
-    private val apBufL = Array(2) { FloatArray(apDelays[it]) }
-    private val apBufR = Array(2) { FloatArray(apDelays[it]) }
-    private val apIdxL = IntArray(2); private val apIdxR = IntArray(2)
+    // 3-Stage Schroeder Allpass Diffusers for Silky Smooth Tail
+    private val apDelays = intArrayOf(347, 179, 89)
+    private val apBufL = Array(3) { FloatArray(apDelays[it]) }
+    private val apBufR = Array(3) { FloatArray(apDelays[it]) }
+    private val apIdxL = IntArray(3); private val apIdxR = IntArray(3)
 
     private val preDelayBuf = FloatArray(sampleRate)
     private var preDelayIdx = 0
 
+    // Stereo Ping-Pong Echo Buffers
     private val echoBufL = FloatArray((sampleRate * 1.5f).toInt())
     private val echoBufR = FloatArray((sampleRate * 1.5f).toInt())
     private var echoIdx = 0
@@ -181,8 +184,9 @@ class TilawatDspEngine {
     fun processBlockToShorts(startFrame: Int, count: Int, outShorts: ShortArray) {
         val p = params
         val preDelaySamples = ((p.revPreDelayMs / 1000f) * sampleRate).toInt().coerceIn(1, preDelayBuf.size - 1)
-        val combFeedback = (0.70f + (p.revDecay / 8.0f) * 0.21f).coerceIn(0.65f, 0.915f)
-        val dampAlpha = (1f - exp(-2.0 * PI * p.revDampHz / sampleRate)).toFloat().coerceIn(0.05f, 0.98f)
+        // Richer feedback curve for authentic Masjid dome sustain
+        val combFeedback = (0.74f + (p.revDecay / 8.0f) * 0.20f).coerceIn(0.68f, 0.94f)
+        val dampAlpha = (1f - exp(-2.0 * PI * p.revDampHz / sampleRate)).toFloat().coerceIn(0.08f, 0.98f)
         val echoDelaySamples = ((p.echoDelayMs / 1000f) * sampleRate).toInt().coerceIn(100, echoBufL.size - 1)
 
         for (n in 0 until count) {
@@ -195,6 +199,7 @@ class TilawatDspEngine {
                 continue
             }
 
+            // 1. 7-Band Vocal EQ
             var eqL = dryL
             var eqR = dryR
             if (p.eqEnabled) {
@@ -211,17 +216,18 @@ class TilawatDspEngine {
                 }
             }
 
+            // 2. Lush 12-Comb + 3-Allpass Grand Masjid Dome Reverb
             var revOutL = 0f
             var revOutR = 0f
             if (p.revEnabled && p.revMix > 0.001f) {
-                val monoIn = (eqL + eqR) * 0.24f
+                val monoIn = (eqL + eqR) * 0.36f
                 preDelayBuf[preDelayIdx] = monoIn
                 val readPreIdx = (preDelayIdx - preDelaySamples + preDelayBuf.size) % preDelayBuf.size
                 val tankIn = preDelayBuf[readPreIdx]
                 preDelayIdx = (preDelayIdx + 1) % preDelayBuf.size
 
                 var sumL = 0f; var sumR = 0f
-                for (c in 0 until 4) {
+                for (c in 0 until 6) {
                     val cOutL = combBufL[c][combIdxL[c]]
                     combLpL[c] += dampAlpha * (cOutL - combLpL[c])
                     combBufL[c][combIdxL[c]] = tankIn + combLpL[c] * combFeedback
@@ -235,27 +241,30 @@ class TilawatDspEngine {
                     sumR += cOutR
                 }
 
-                var apL = sumL * 0.35f; var apR = sumR * 0.35f
-                for (a in 0 until 2) {
+                // 3-Stage Allpass Diffusers
+                var apL = sumL * 0.32f; var apR = sumR * 0.32f
+                for (a in 0 until 3) {
                     val bufOutL = apBufL[a][apIdxL[a]]
-                    val vnL = apL + 0.5f * bufOutL
+                    val vnL = apL + 0.55f * bufOutL
                     apBufL[a][apIdxL[a]] = vnL
-                    apL = bufOutL - 0.5f * vnL
+                    apL = bufOutL - 0.55f * vnL
                     apIdxL[a] = (apIdxL[a] + 1) % apDelays[a]
 
                     val bufOutR = apBufR[a][apIdxR[a]]
-                    val vnR = apR + 0.5f * bufOutR
+                    val vnR = apR + 0.55f * bufOutR
                     apBufR[a][apIdxR[a]] = vnR
-                    apR = bufOutR - 0.5f * vnR
+                    apR = bufOutR - 0.55f * vnR
                     apIdxR[a] = (apIdxR[a] + 1) % apDelays[a]
                 }
 
                 val mid = (apL + apR) * 0.5f
                 val side = (apL - apR) * 0.5f * p.revWidth
-                revOutL = (mid + side) * p.revMix * 1.4f
-                revOutR = (mid - side) * p.revMix * 1.4f
+                val wetGain = p.revMix * 1.85f
+                revOutL = (mid + side) * wetGain
+                revOutR = (mid - side) * wetGain
             }
 
+            // 3. Stereo Ping-Pong Echo
             var echoOutL = 0f
             var echoOutR = 0f
             if (p.echoEnabled && p.echoMix > 0.001f) {
@@ -267,12 +276,14 @@ class TilawatDspEngine {
                 echoBufR[echoIdx] = eqR * 0.7f + delayedL * p.echoFeedback
                 echoIdx = (echoIdx + 1) % echoBufL.size
 
-                echoOutL = delayedL * p.echoMix
-                echoOutR = delayedR * p.echoMix
+                echoOutL = delayedL * p.echoMix * 1.2f
+                echoOutR = delayedR * p.echoMix * 1.2f
             }
 
-            val finalL = tanh((eqL + revOutL + echoOutL) * p.masterGain)
-            val finalR = tanh((eqR + revOutR + echoOutR) * p.masterGain)
+            // Keep dry clarity strong while blending lush reverb + echo
+            val dryBalance = 1.0f - (p.revMix * 0.25f)
+            val finalL = tanh((eqL * dryBalance + revOutL + echoOutL) * p.masterGain)
+            val finalR = tanh((eqR * dryBalance + revOutR + echoOutR) * p.masterGain)
 
             outShorts[n * 2] = (finalL * 32767f).toInt().toShort()
             outShorts[n * 2 + 1] = (finalR * 32767f).toInt().toShort()
@@ -299,9 +310,10 @@ class TilawatDspEngine {
     }
 
     private fun clearDspBuffers() {
-        for (i in 0 until 4) { combBufL[i].fill(0f); combBufR[i].fill(0f); combLpL[i] = 0f; combLpR[i] = 0f }
-        for (i in 0 until 2) { apBufL[i].fill(0f); apBufR[i].fill(0f) }
+        for (i in 0 until 6) { combBufL[i].fill(0f); combBufR[i].fill(0f); combLpL[i] = 0f; combLpR[i] = 0f }
+        for (i in 0 until 3) { apBufL[i].fill(0f); apBufR[i].fill(0f) }
         preDelayBuf.fill(0f); echoBufL.fill(0f); echoBufR.fill(0f)
         z1L.fill(0f); z2L.fill(0f); z1R.fill(0f); z2R.fill(0f)
     }
 }
+w
