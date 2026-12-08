@@ -6,17 +6,26 @@ import android.net.Uri
 import android.os.Environment
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 object FastAudioIo {
 
-    // Hardware MediaExtractor + MediaCodec Decoder (Decodes MP3, M4A, AAC, WAV, OGG at 44.1kHz Stereo)
     fun decodeUriToStereoFloat(context: Context, uri: Uri): Pair<FloatArray, FloatArray>? {
+        val tempFile = File(context.cacheDir, "temp_import_audio.dat")
         val extractor = MediaExtractor()
         try {
-            extractor.setDataSource(context, uri, null)
+            // Copy URI stream to local cache first so File Manager / WhatsApp URIs never fail
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(tempFile).use { output -> input.copyTo(output) }
+            } ?: return null
+
+            FileInputStream(tempFile).use { fis ->
+                extractor.setDataSource(fis.fd)
+            }
+
             var audioTrackIndex = -1
             var format: MediaFormat? = null
             for (i in 0 until extractor.trackCount) {
@@ -32,8 +41,8 @@ object FastAudioIo {
 
             extractor.selectTrack(audioTrackIndex)
             val mime = format.getString(MediaFormat.KEY_MIME)!!
-            val srcRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            val srcChannels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            var srcRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44100
+            var srcChannels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 1
 
             val codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
@@ -42,6 +51,7 @@ object FastAudioIo {
             val pcmOut = ByteArrayOutputStream()
             val info = MediaCodec.BufferInfo()
             var isEos = false
+            var outputPcmEncoding = AudioFormat.ENCODING_PCM_16BIT
 
             while (!isEos) {
                 val inIdx = codec.dequeueInputBuffer(10000)
@@ -57,7 +67,12 @@ object FastAudioIo {
                 }
 
                 val outIdx = codec.dequeueOutputBuffer(info, 10000)
-                if (outIdx >= 0) {
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val outFmt = codec.outputFormat
+                    if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) srcRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) srcChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    if (outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) outputPcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                } else if (outIdx >= 0) {
                     val outBuf = codec.getOutputBuffer(outIdx)!!
                     val chunk = ByteArray(info.size)
                     outBuf.position(info.offset)
@@ -71,23 +86,41 @@ object FastAudioIo {
             codec.stop()
             codec.release()
             extractor.release()
+            tempFile.delete()
 
             val rawBytes = pcmOut.toByteArray()
-            val shortBuf = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-            val totalSrcFrames = shortBuf.remaining() / srcChannels
-            val rawL = FloatArray(totalSrcFrames)
-            val rawR = FloatArray(totalSrcFrames)
+            if (rawBytes.isEmpty()) return null
 
-            for (i in 0 until totalSrcFrames) {
-                val l = shortBuf.get() / 32768f
-                val r = if (srcChannels > 1) shortBuf.get() / 32768f else l
-                rawL[i] = l
-                rawR[i] = r
+            val rawL: FloatArray
+            val rawR: FloatArray
+
+            if (outputPcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                val floatBuf = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+                val totalSrcFrames = floatBuf.remaining() / srcChannels
+                rawL = FloatArray(totalSrcFrames)
+                rawR = FloatArray(totalSrcFrames)
+                for (i in 0 until totalSrcFrames) {
+                    val l = floatBuf.get()
+                    val r = if (srcChannels > 1) floatBuf.get() else l
+                    rawL[i] = l
+                    rawR[i] = r
+                }
+            } else {
+                val shortBuf = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                val totalSrcFrames = shortBuf.remaining() / srcChannels
+                rawL = FloatArray(totalSrcFrames)
+                rawR = FloatArray(totalSrcFrames)
+                for (i in 0 until totalSrcFrames) {
+                    val l = shortBuf.get() / 32768f
+                    val r = if (srcChannels > 1) shortBuf.get() / 32768f else l
+                    rawL[i] = l
+                    rawR[i] = r
+                }
             }
 
             if (srcRate == 44100) return Pair(rawL, rawR)
 
-            // Linear Resample to 44100 Hz if needed
+            val totalSrcFrames = rawL.size
             val targetFrames = ((totalSrcFrames.toLong() * 44100L) / srcRate).toInt()
             val resL = FloatArray(targetFrames)
             val resR = FloatArray(targetFrames)
@@ -102,17 +135,18 @@ object FastAudioIo {
             return Pair(resL, resR)
         } catch (e: Exception) {
             e.printStackTrace()
+            try { extractor.release() } catch (_: Exception) {}
+            tempFile.delete()
             return null
         }
     }
 
-    // Ultra-Fast Hardware Export (16-bit/24-bit WAV & Hardware AAC M4A)
     fun exportRenderedFile(
         context: Context,
         engine: TilawatDspEngine,
         pcmLeft: FloatArray,
         pcmRight: FloatArray,
-        format: String, // "wav" or "m4a"
+        format: String,
         bitrateKbps: Int
     ): File? {
         val tailSeconds = if (engine.params.revEnabled) engine.params.revDecay else 0.5f
@@ -159,8 +193,8 @@ object FastAudioIo {
                 header.put("WAVE".toByteArray())
                 header.put("fmt ".toByteArray())
                 header.putInt(16)
-                header.putShort(1) // PCM
-                header.putShort(2) // Stereo
+                header.putShort(1)
+                header.putShort(2)
                 header.putInt(44100)
                 header.putInt(44100 * 4)
                 header.putShort(4)
