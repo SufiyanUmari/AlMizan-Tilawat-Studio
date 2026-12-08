@@ -10,7 +10,7 @@
         android:allowBackup="true"
         android:label="Al-Mizan Tilawat Studio"
         android:supportsRtl="true"
-        android:theme="@style/Theme.MaterialComponents.DayNight.NoActionBar">
+        android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
         <activity
             android:name=".MainActivity"
             android:exported="true"
